@@ -1,14 +1,18 @@
 export const phenoView = `
 <section class="view" v-if="tab===3">
   <header class="view-head"><h2>性状记载</h2><p class="muted">株高、抽穗、产量、抗性等</p></header>
+  <div class="callout warn" v-if="!seasonOpen">
+    试验季已关闭，性状写口已锁：正式性状行禁止新增，请先开季或另立新季。
+  </div>
   <div class="panel" v-if="canDispatch">
     <h3>登记一条</h3>
     <div class="toolbar">
-      <select v-model.number="phenoForm.plot_id"><option v-for="p in plots" :key="p.id" :value="p.id">{{ p.plot_code }}</option></select>
-      <select v-model="phenoForm.trait_code"><option v-for="t in traits" :key="t.code" :value="t.code">{{ t.name }}</option></select>
-      <input v-model.number="phenoForm.value_num" type="number" step="0.1" />
-      <button class="btn accent" @click="savePheno">保存</button>
+      <select v-model.number="phenoForm.plot_id" :disabled="!seasonOpen"><option v-for="p in plots" :key="p.id" :value="p.id">{{ p.plot_code }}</option></select>
+      <select v-model="phenoForm.trait_code" :disabled="!seasonOpen"><option v-for="t in traits" :key="t.code" :value="t.code">{{ t.name }}</option></select>
+      <input v-model.number="phenoForm.value_num" type="number" step="0.1" :disabled="!seasonOpen" />
+      <button class="btn accent" :disabled="!seasonOpen" @click="savePheno">{{ seasonOpen ? '保存' : '已关季·禁记' }}</button>
     </div>
+    <p class="hint" v-if="!seasonOpen">关季真态取自试验季本册；写口由服务端同事务复核，前端禁用仅是第一道闸。</p>
   </div>
   <table class="data-table stripe">
     <thead><tr><th>小区</th><th>性状</th><th>值</th><th>观察者</th><th>时刻</th></tr></thead>

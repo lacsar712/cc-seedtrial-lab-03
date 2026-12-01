@@ -4,10 +4,14 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from auth import issue_token
+
+# 关季与性状写口的互斥占位键（未持锁方只留争用痕，正式性状位禁写）
+SEASON_PHENO_LOCK_KEY = "关季性状互斥"
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = Path(os.environ.get("SEEDTRIAL_DB", str(ROOT / "data" / "seedtrial.db")))
@@ -28,10 +32,36 @@ def sha_password(pw: str) -> str:
 
 def connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+@contextmanager
+def immediate_tx(conn: sqlite3.Connection):
+    """甲路径事务：BEGIN IMMEDIATE 把开季校验与正式行写入放在同一写事务。
+
+    关季写口也用同一把库级写锁，两路串行；任一侧失败则整笔回滚，正式性状行零增。
+    """
+    prev = conn.isolation_level
+    conn.isolation_level = None
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.isolation_level = prev
+
+
+def season_pheno_lock_holder(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT holder FROM row_locks WHERE lock_key=?", (SEASON_PHENO_LOCK_KEY,)
+    ).fetchone()
+    return row["holder"] if row else None
 
 
 SCHEMA = """

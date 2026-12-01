@@ -47,11 +47,13 @@ def stage_label(stage: Stage) -> str:
     return STAGE_LABEL.get(stage, stage)
 
 
-def allowed_writes(stage: Stage) -> dict[str, bool]:
+def allowed_writes(stage: Stage, season_open: bool = True) -> dict[str, bool]:
+    # 关季是性状写口的硬闸：即便已到 dus_sealed，关季后 add_pheno 必须为 False
+    pheno_open = season_open and stage in ("season_open", "plots_ready", "pheno_ready", "dus_sealed")
     return {
-        "add_entry": stage in ("season_open", "plots_ready", "pheno_ready"),
-        "add_plot": stage in ("season_open", "plots_ready", "pheno_ready"),
-        "add_pheno": stage in ("season_open", "plots_ready", "pheno_ready", "dus_sealed"),
+        "add_entry": season_open and stage in ("season_open", "plots_ready", "pheno_ready"),
+        "add_plot": season_open and stage in ("season_open", "plots_ready", "pheno_ready"),
+        "add_pheno": pheno_open,
         "seal_dus": stage == "pheno_ready",
         "post_formal": stage == "dus_sealed",
         "promote_draft": stage == "dus_sealed",
@@ -81,7 +83,7 @@ def build_pipeline_view(
     return {
         "stage": stage,
         "label": stage_label(stage),
-        "writes": allowed_writes(stage),
+        "writes": allowed_writes(stage, season_open=season_open),
         "hint": transition_hint(stage),
         "flags": {
             "season_open": season_open,

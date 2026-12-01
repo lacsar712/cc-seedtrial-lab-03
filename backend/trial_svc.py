@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import AuthHeader, require_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from db import SEASON_PHENO_LOCK_KEY, connect, immediate_tx, now_iso, season_pheno_lock_holder, write_audit
 from models import season_label
 
 router = APIRouter(tags=["trial"])
@@ -112,13 +112,30 @@ def list_entries(season_id: int, authorization: AuthHeader):
 @router.post("/api/trials/seasons/{season_id}/close")
 def close_season(season_id: int, authorization: AuthHeader):
     user = require_dispatcher(authorization)
+    blocked = None
     with connect() as conn:
-        row = conn.execute("SELECT * FROM trial_seasons WHERE id=?", (season_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "试验季不存在")
-        if row["status"] == "closed":
-            raise HTTPException(409, "试验季已关闭")
-        conn.execute("UPDATE trial_seasons SET status='closed' WHERE id=?", (season_id,))
-        write_audit(conn, user, "关闭试验季", row["code"], {})
-        conn.commit()
+        # 甲路径：关季与性状写口共用同一写事务与「关季性状互斥」占位键
+        with immediate_tx(conn):
+            row = conn.execute("SELECT * FROM trial_seasons WHERE id=?", (season_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "试验季不存在")
+            if row["status"] == "closed":
+                raise HTTPException(409, "试验季已关闭")
+            holder = season_pheno_lock_holder(conn)
+            if holder and holder != user:
+                # 争用痕先落库，事务提交后抛错；关季本身零生效
+                write_audit(conn, user, "关季争用痕", SEASON_PHENO_LOCK_KEY, {"holder": holder})
+                blocked = "关季性状互斥被他人持有，关季失败"
+            else:
+                conn.execute(
+                    """INSERT INTO row_locks(lock_key,holder,acquired_at,ttl_seconds)
+                       VALUES (?,?,?,?)
+                       ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder,
+                         acquired_at=excluded.acquired_at, ttl_seconds=excluded.ttl_seconds""",
+                    (SEASON_PHENO_LOCK_KEY, user, now_iso(), 86400),
+                )
+                conn.execute("UPDATE trial_seasons SET status='closed' WHERE id=?", (season_id,))
+                write_audit(conn, user, "关闭试验季", row["code"], {"guard": SEASON_PHENO_LOCK_KEY})
+    if blocked:
+        raise HTTPException(409, blocked)
     return {"id": season_id, "status": "closed"}
